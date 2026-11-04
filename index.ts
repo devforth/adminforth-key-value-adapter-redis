@@ -87,47 +87,44 @@ export default class RedisKeyValueAdapter implements KeyValueAdapter {
       return [];
     }
     const indexKey = this.indexKey(collection);
-    const { min, max } = this.lexPrefixRange(prefix);
+    const range = this.lexPrefixRange(prefix);
+    const page = typeof limit === 'number' ? { LIMIT: { offset: 0, count: limit } } : undefined;
+    const result: Record<string, string>[] = [];
 
-    // ZRANGEBYLEX returns members already sorted ASC, so ordering is
-    // deterministic (e.g. ISO date keys come out in date order) and the limit
-    // is applied server-side.
-    const rawMembers = await this.redis.zRangeByLex(
-      indexKey,
-      min,
-      max,
-      typeof limit === 'number' ? { LIMIT: { offset: 0, count: limit } } : undefined,
-    );
-
-    if (!rawMembers.length) {
-      return [];
-    }
-
-    const members = rawMembers.map((member) => typeof member === 'string' ? member : member.toString());
-
-    const actualKeys = members.map((member) => this.getActualKey(member, collection));
-    const values = await this.redis.mGet(actualKeys);
-
-    const staleMembers: string[] = [];
-    const result = members.reduce<Record<string, string>[]>((acc, member, index) => {
-      const value = values[index];
-
-      if (value === null) {
-        // The data key expired (TTL) but its index entry lingered; clean it up.
-        staleMembers.push(member);
-        return acc;
+    // A key expired by TTL leaves its member in the index, so a page of `limit` members may hold
+    // fewer live keys. Pages are read until `limit` live keys are found or the index runs out.
+    let members: string[];
+    do {
+      // ZRANGEBYLEX returns members already sorted ASC, so ordering is
+      // deterministic (e.g. ISO date keys come out in date order).
+      const rawMembers = await this.redis.zRangeByLex(indexKey, range.min, range.max, page);
+      members = rawMembers.map((member) => typeof member === 'string' ? member : member.toString());
+      if (!members.length) {
+        break;
       }
 
-      acc.push({ [member]: typeof value === 'string' ? value : value.toString() });
-      return acc;
-    }, []);
+      const values = await this.redis.mGet(members.map((member) => this.getActualKey(member, collection)));
 
-    if (staleMembers.length) {
-      // Best-effort lazy cleanup; failures here must not affect the response.
-      this.redis.zRem(indexKey, staleMembers).catch((err) => afLogger.error(`Failed to prune stale index members: ${err}`));
-    }
+      const staleMembers: string[] = [];
+      members.forEach((member, index) => {
+        const value = values[index];
+        if (value === null) {
+          staleMembers.push(member);
+        } else {
+          result.push({ [member]: typeof value === 'string' ? value : value.toString() });
+        }
+      });
 
-    return result;
+      if (staleMembers.length) {
+        // Best-effort lazy cleanup; failures here must not affect the response.
+        this.redis.zRem(indexKey, staleMembers).catch((err) => afLogger.error(`Failed to prune stale index members: ${err}`));
+      }
+
+      // the next page starts after the last member read, so it doesn't wait for the cleanup above
+      range.min = `(${members[members.length - 1]}`;
+    } while (members.length === limit && result.length < limit);
+
+    return result.slice(0, limit);
   }
 
 }
