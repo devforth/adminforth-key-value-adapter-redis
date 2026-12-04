@@ -10,6 +10,7 @@ const RESERVED_PREFIX = '__afkv:';
 
 export default class RedisKeyValueAdapter implements KeyValueAdapter {
   private redis: ReturnType<typeof createClient>;
+  private connecting?: Promise<unknown>;
   options: AdapterOptions;
 
   constructor(options: AdapterOptions) {
@@ -17,8 +18,14 @@ export default class RedisKeyValueAdapter implements KeyValueAdapter {
 
     this.redis.on('error', (err) => afLogger.error(`Redis error: ${err}`));
 
-    this.redis.connect();
     this.options = options;
+  }
+
+  // Connects on first use, so importing the config (e.g. in `adminforth bundle`) doesn't open a Redis connection.
+  private async client() {
+    this.connecting ??= this.redis.connect();
+    await this.connecting;
+    return this.redis;
   }
 
   validate() {
@@ -50,7 +57,7 @@ export default class RedisKeyValueAdapter implements KeyValueAdapter {
     const actualKey = this.getActualKey(key, collection);
     const indexKey = this.indexKey(collection);
 
-    const multi = this.redis.multi();
+    const multi = (await this.client()).multi();
     if (expiresInSeconds) {
       multi.set(actualKey, value, { expiration: { type: 'EX', value: expiresInSeconds } });
     } else {
@@ -63,7 +70,7 @@ export default class RedisKeyValueAdapter implements KeyValueAdapter {
 
   async get(key, collection?: string) {
     const actualKey = this.getActualKey(key, collection);
-    const redisValue = await this.redis.get(actualKey);
+    const redisValue = await (await this.client()).get(actualKey);
     if (redisValue) {
       const valueStr = typeof redisValue === 'string' ? redisValue : redisValue.toString();
       return valueStr;
@@ -76,7 +83,7 @@ export default class RedisKeyValueAdapter implements KeyValueAdapter {
     const actualKey = this.getActualKey(key, collection);
     const indexKey = this.indexKey(collection);
 
-    await this.redis.multi()
+    await (await this.client()).multi()
       .del(actualKey)
       .zRem(indexKey, key)
       .exec();
@@ -97,13 +104,13 @@ export default class RedisKeyValueAdapter implements KeyValueAdapter {
     do {
       // ZRANGEBYLEX returns members already sorted ASC, so ordering is
       // deterministic (e.g. ISO date keys come out in date order).
-      const rawMembers = await this.redis.zRangeByLex(indexKey, range.min, range.max, page);
+      const rawMembers = await (await this.client()).zRangeByLex(indexKey, range.min, range.max, page);
       members = rawMembers.map((member) => typeof member === 'string' ? member : member.toString());
       if (!members.length) {
         break;
       }
 
-      const values = await this.redis.mGet(members.map((member) => this.getActualKey(member, collection)));
+      const values = await (await this.client()).mGet(members.map((member) => this.getActualKey(member, collection)));
 
       const staleMembers: string[] = [];
       members.forEach((member, index) => {
