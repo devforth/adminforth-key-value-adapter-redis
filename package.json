@@ -4,6 +4,9 @@
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
   "publishConfig": {
     "access": "public"
   },
@@ -15,14 +18,13 @@
   "license": "MIT",
   "description": "AdminForth key-value adapter backed by Redis.",
   "devDependencies": {
-    "adminforth": "^4.7.3",
-    "semantic-release": "^24.2.1",
-    "semantic-release-slack-bot": "^4.0.2"
+    "adminforth": "^4.28.3",
+    "semantic-release": "^25.0.9",
+    "semantic-release-slack-bot": "^4.0.2",
+    "typescript": "^7.0.2"
   },
   "dependencies": {
-    "file-type": "^20.5.0",
-    "redis": "^5.10.0",
-    "typescript": "^5.8.3"
+    "redis": "^5.12.4"
   },
   "peerDependencies": {
     "adminforth": "^4.7.3"
