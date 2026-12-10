@@ -14,7 +14,8 @@ export default class RedisKeyValueAdapter implements KeyValueAdapter {
   options: AdapterOptions;
 
   constructor(options: AdapterOptions) {
-    this.redis = createClient({ url: options.redisUrl });
+    // redis v6 defaults to RESP3, whose HELLO handshake fails on Redis < 6; RESP2 keeps those servers working.
+    this.redis = createClient({ url: options.redisUrl, RESP: 2 });
 
     this.redis.on('error', (err) => afLogger.error(`Redis error: ${err}`));
 
