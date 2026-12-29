@@ -7,6 +7,7 @@ import { AdapterOptions } from "./types.js";
 // backfill markers). These must never collide with user data and are excluded
 // from any backfill scan.
 const RESERVED_PREFIX = '__afkv:';
+const INDEX_CHECK_SIZE = 10;
 
 export default class RedisKeyValueAdapter implements KeyValueAdapter {
   private redis: ReturnType<typeof createClient>;
@@ -67,6 +68,23 @@ export default class RedisKeyValueAdapter implements KeyValueAdapter {
     // Keep the lex index in sync with the write.
     multi.zAdd(indexKey, { score: 0, value: key });
     await multi.exec();
+    this.pruneIndex(collection).catch((err) => afLogger.error(`Failed to prune expired keys from the index: ${err}`));
+  }
+
+  /**
+   * A TTL removes the value but not its name in the index, and a collection may never be listed. So every write checks
+   * a few names at a random place of the index, which keeps expired ones at about 1/INDEX_CHECK_SIZE of it.
+   */
+  private async pruneIndex(collection?: string) {
+    const client = await this.client();
+    const indexKey = this.indexKey(collection);
+    const start = Math.floor(Math.random() * Number(await client.zCard(indexKey)));
+    const members = await client.zRange(indexKey, start, start + INDEX_CHECK_SIZE - 1);
+    const alive = await Promise.all(members.map((member) => client.exists(this.getActualKey(String(member), collection))));
+    const expired = members.filter((_, index) => !alive[index]);
+    if (expired.length) {
+      await client.zRem(indexKey, expired);
+    }
   }
 
   async get(key, collection?: string) {
