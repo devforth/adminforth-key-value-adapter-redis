@@ -81,9 +81,21 @@ export default class RedisKeyValueAdapter implements KeyValueAdapter {
     const start = Math.floor(Math.random() * Number(await client.zCard(indexKey)));
     const members = await client.zRange(indexKey, start, start + INDEX_CHECK_SIZE - 1);
     const alive = await Promise.all(members.map((member) => client.exists(this.getActualKey(String(member), collection))));
-    const expired = members.filter((_, index) => !alive[index]);
-    if (expired.length) {
-      await client.zRem(indexKey, expired);
+    const expired = members.filter((_, index) => !alive[index]).map(String);
+    await this.removeFromIndex(indexKey, expired, collection);
+  }
+
+  private async removeFromIndex(indexKey: string, members: string[], collection?: string) {
+    if (!members.length) {
+      return;
+    }
+    const client = await this.client();
+    await client.zRem(indexKey, members);
+    // a key can be written again after it was found expired, its name goes back
+    const alive = await Promise.all(members.map((member) => client.exists(this.getActualKey(member, collection))));
+    const back = members.filter((_, index) => alive[index]);
+    if (back.length) {
+      await client.zAdd(indexKey, back.map((value) => ({ score: 0, value })));
     }
   }
 
@@ -143,7 +155,7 @@ export default class RedisKeyValueAdapter implements KeyValueAdapter {
 
       if (staleMembers.length) {
         // Best-effort lazy cleanup; failures here must not affect the response.
-        this.redis.zRem(indexKey, staleMembers).catch((err) => afLogger.error(`Failed to prune stale index members: ${err}`));
+        this.removeFromIndex(indexKey, staleMembers, collection).catch((err) => afLogger.error(`Failed to prune stale index members: ${err}`));
       }
 
       // the next page starts after the last member read, so it doesn't wait for the cleanup above
