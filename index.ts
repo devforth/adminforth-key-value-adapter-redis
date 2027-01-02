@@ -16,7 +16,8 @@ export default class RedisKeyValueAdapter implements KeyValueAdapter {
 
   constructor(options: AdapterOptions) {
     // redis v6 defaults to RESP3, whose HELLO handshake fails on Redis < 6; RESP2 keeps those servers working.
-    this.redis = createClient({ url: options.redisUrl, RESP: 2 });
+    // rejectInFlight: the client's 5 s limit also covers commands that were sent but got no answer.
+    this.redis = createClient({ url: options.redisUrl, RESP: 2, commandOptions: { rejectInFlight: true } });
 
     this.redis.on('error', (err) => afLogger.error(`Redis error: ${err}`));
 
@@ -24,9 +25,11 @@ export default class RedisKeyValueAdapter implements KeyValueAdapter {
   }
 
   // Connects on first use, so importing the config (e.g. in `adminforth bundle`) doesn't open a Redis connection.
+  // connect() is not awaited: it retries until Redis is up, while a waiting command fails after the client's 5 s limit.
   private async client() {
-    this.connecting ??= this.redis.connect();
-    await this.connecting;
+    this.connecting ??= this.redis.connect().catch(() => {
+      this.connecting = undefined; // the error is logged by the handler above, the next call connects again
+    });
     return this.redis;
   }
 
@@ -61,7 +64,7 @@ export default class RedisKeyValueAdapter implements KeyValueAdapter {
 
     const multi = (await this.client()).multi();
     if (expiresInSeconds) {
-      multi.set(actualKey, value, { expiration: { type: 'EX', value: expiresInSeconds } });
+      multi.set(actualKey, value, { expiration: { type: 'EX', value: Math.ceil(expiresInSeconds) } });
     } else {
       multi.set(actualKey, value);
     }
@@ -102,7 +105,7 @@ export default class RedisKeyValueAdapter implements KeyValueAdapter {
   async get(key, collection?: string) {
     const actualKey = this.getActualKey(key, collection);
     const redisValue = await (await this.client()).get(actualKey);
-    if (redisValue) {
+    if (redisValue !== null) {
       const valueStr = typeof redisValue === 'string' ? redisValue : redisValue.toString();
       return valueStr;
     }
